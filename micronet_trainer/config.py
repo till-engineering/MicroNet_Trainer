@@ -1,10 +1,19 @@
-"""Einstellungen lesen (configs/study.yaml), Pfade auflösen, prüfen; Testlauf (--smoke)."""
+"""Einstellungen lesen (configs/study.yaml, configs/train.yaml), Pfade auflösen, prüfen; Testlauf (--smoke)."""
 
 from pathlib import Path
 
 import yaml
 
 from . import augment
+
+# langes Training: Schlüssel unter training: -> (ganze Zahl?, kleinster, größter erlaubter Wert)
+TRAINING_LIMITS = {
+    "max_epochs": (True, 1, 100_000), "early_stopping": (True, 0, 100_000), "repeats": (True, 1, 100),
+    "steps_per_epoch": (True, 1, 1_000_000), "val_every": (True, 1, 100_000), "warmup_epochs": (False, 0, 100_000),
+    "learning_rate": (False, 1e-8, 0.1), "encoder_lr_factor": (False, 0, 10), "weight_decay": (False, 0, 1),
+    "bce_weight": (False, 0, 1), "pore_share": (False, 0, 1), "pore_object_share": (False, 0, 1),
+    "augment_strength": (False, 0, 5),
+}
 
 
 def _resolve(base: Path, value) -> Path:
@@ -26,6 +35,7 @@ def load(path: Path) -> dict:
     settings["evaluation"]["reference_model"] = _resolve(base, reference) if reference else None
 
     augment.check(settings["augment"])
+    settings["search"] = settings.get("search") or {}       # fehlt beim langen Training
     for name, spec in settings["search"].items():
         if name not in settings["training"]:
             raise ValueError(f"search.{name}: kein Parameter unter training:")
@@ -52,11 +62,40 @@ def load(path: Path) -> dict:
     return settings
 
 
+def load_training(path: Path) -> dict:
+    """Einstellungen des langen Trainings (configs/train.yaml): wie load, dazu jeder Trainingswert geprüft."""
+    settings = load(path)
+    t = settings["training"]
+    expected = set(TRAINING_LIMITS) | {"image_weighting"}
+    missing, unknown = expected - set(t), set(t) - expected
+    if missing:
+        raise ValueError(f"training: {', '.join(sorted(missing))} fehlt (train.py braucht configs/train.yaml)")
+    if unknown:
+        raise ValueError(f"training: unbekannte Einträge {', '.join(sorted(unknown))} (Tippfehler?)")
+    for name, (whole, low, high) in TRAINING_LIMITS.items():
+        value = t[name]
+        if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
+            raise ValueError(f"training.{name} = {value!r}: {'ganze Zahl' if whole else 'Zahl'} erwartet")
+        if not low <= value <= high:
+            raise ValueError(f"training.{name} = {value}: erlaubt ist {low:g} bis {high:g}")
+    if t["warmup_epochs"] >= t["max_epochs"]:
+        raise ValueError("training.warmup_epochs muss kleiner als max_epochs sein")
+    if len(settings["objective"]["phantom_lambdas"]) != 1:
+        raise ValueError("objective.phantom_lambdas: das lange Training braucht genau einen Wert, z. B. [0.005]")
+    if not settings["objective"]["thresholds"]:
+        raise ValueError("objective.thresholds: mindestens eine Schwelle")
+    return settings
+
+
 def apply_smoke(settings: dict) -> None:
-    """Testlauf: wenige Bilder, Mini-Epochen, 2 Trials, 1 Bestätigung – prüft alle Schritte in ~10 min."""
+    """Testlauf: wenige Bilder, Mini-Epochen (Studie: 2 Trials, 1 Bestätigung) – prüft alle Schritte in ~10 min."""
     settings["training"].update(steps_per_epoch=10, max_epochs=2, val_every=1, early_stopping=10, warmup_epochs=0)
-    settings["study"].update(random_trials=1, pruner_startup_trials=5, max_trials=2, confirm_top=1, confirm_epochs=1)
-    settings["budget"].update(max_hours=100, confirm_hours=1, final_hours=1)
+    if "study" in settings:
+        settings["study"].update(random_trials=1, pruner_startup_trials=5, max_trials=2, confirm_top=1,
+                                 confirm_epochs=1)
+        settings["budget"].update(max_hours=100, confirm_hours=1, final_hours=1)
+    else:
+        settings["training"]["repeats"] = 1
     settings["objective"]["final_thresholds"] = {"start": 0.1, "stop": 0.9, "step": 0.1}
     settings["evaluation"]["bootstrap"] = 50
     settings["evaluation"]["worst_images"] = 2

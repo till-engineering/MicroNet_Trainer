@@ -14,7 +14,21 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 ```
 
-## Training
+## Langes Training (feste Parameter)
+
+Für das eigentliche Modell. Begrenzt nur durch Epochen, ohne Zeitlimit und ohne Suche. Alles steht in
+`configs/train.yaml`: Länge unter `training:` (`max_epochs`, `early_stopping`, `repeats`), darunter die in der Studie
+gefundenen Parameter.
+
+1. Pfade unter `data:` in `configs/train.yaml` prüfen.
+2. Testlauf: `.venv\Scripts\python train.py --smoke`
+3. Training: `.venv\Scripts\python train.py`. Strg+C bricht ab, derselbe Befehl setzt fort, `--new` beginnt neu.
+4. Ergebnisse in `runs/train_<Datum>_<Uhrzeit>/`:
+   - `best_so_far/`: bestes Modell bisher, schon während des Trainings nutzbar
+   - `final/model/`: fertiges Modell, `final/evaluation/evaluation.xlsx`: Auswertung auf test
+   - `training/01/history.png`: Verlauf von Loss und Zielmaß, `log.txt`: alle Meldungen
+
+## Parametersuche (Studie)
 
 1. In `configs/study.yaml` die Pfade unter `data:` eintragen (train / test mit `images/` und `masks/`).
    Unterordner im Testset (z. B. `eigen/`, `extern/`) ergeben eigene Auswertungsgruppen.

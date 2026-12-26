@@ -200,16 +200,30 @@ def kinds(records: list[Record]) -> str:
     return ", ".join(f"{k}: {n}" for k, n in sorted(counts.items()))
 
 
+def leaks(train: list[Record], test: list[Record]) -> list[str]:
+    """Sichere Lecks: Ausschnitte derselben Aufnahme oder pixelgleiche Bilder in train UND test."""
+    found = []
+    rule_groups = {r.group for r in train if r.group.startswith("Regel")}
+    shared = sorted(rule_groups & {r.group for r in test})
+    if shared:
+        found.append(f"LECK: {len(shared)} Aufnahme(n) liegen in train UND test, z. B. {', '.join(shared[:5])} "
+                     f"– Ausschnitte einer Aufnahme gehören zusammen in train oder test")
+    by_stem = defaultdict(list)
+    for r in train:
+        by_stem[r.stem].append(r)
+    same = sorted({r.name for r in test for other in by_stem.get(r.stem, [])
+                   if np.array_equal(load_image(r), load_image(other))})
+    if same:
+        found.append(f"LECK: {len(same)} Bild(er) liegen pixelgleich in train UND test: {', '.join(same[:5])}"
+                     f"{' …' if len(same) > 5 else ''}")
+    return found
+
+
 def check(train: list[Record], test: list[Record]) -> list[str]:
     """Warnungen (Lecks, fehlende Arten). Fehler, die ein Training unmöglich machen: SystemExit."""
-    warnings = []
     if sum(not r.negative for r in train) < 2:
         raise SystemExit("train: mindestens 2 Bilder mit Poren nötig")
-    rule_groups = {r.group for r in train if r.group.startswith("Regel")}
-    leaks = sorted(rule_groups & {r.group for r in test})
-    if leaks:
-        warnings.append(f"LECK: {len(leaks)} Aufnahme(n) liegen in train UND test, z. B. {', '.join(leaks[:5])} "
-                        f"– Ausschnitte einer Aufnahme gehören zusammen in train oder test")
+    warnings = leaks(train, test)
     same = sorted({r.stem for r in train} & {r.stem for r in test})
     if same:
         warnings.append(f"gleiche Dateinamen in train und test: {', '.join(same[:5])}"

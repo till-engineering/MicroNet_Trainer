@@ -1,0 +1,138 @@
+# MicroNet_Trainer – langes Training mit festen Parametern, begrenzt nur durch Epochen (kein Zeitlimit, keine Suche)
+#
+#   python train.py                       setzt das letzte unfertige Training fort, sonst neues Training
+#   python train.py --new                 immer neues Training
+#   python train.py --smoke               Testlauf (wenige Bilder) – vor dem langen Training starten!
+#   python train.py --evaluate <Modell>   ein Modell (z. B. runs/<name>/best_so_far) auf test auswerten
+#
+# Ein laufendes Training behält die Werte, mit denen es gestartet wurde; Änderungen hier gelten erst mit --new.
+# Relative Pfade gelten ab dem Ordner dieser Datei. Alle Schlüssel werden gebraucht.
+# Zahlen mit Exponent IMMER mit Punkt schreiben (1.0e-4, nicht 1e-4 – sonst liest YAML sie als Text).
+
+name: null                      # Ordner unter output; null = train_<Datum>_<Uhrzeit>
+output: ../runs
+
+training:
+  # --- Länge
+  max_epochs: 100                     # Studie: 30. Die Lernrate sinkt über genau diese Epochen bis auf 0
+  early_stopping: 30                  # Studie: 8. Epochen ohne neuen Bestwert -> Ende; 0 = aus
+  repeats: 1                          # Durchläufe mit anderem Zufallsstart, der beste auf val gewinnt (3 = 3x so lang)
+  steps_per_epoch: 250                # Batches je Epoche
+  val_every: 2                        # Validierung jede n-te Epoche (danach wird auch der Checkpoint gespeichert)
+  warmup_epochs: 1                    # Lernrate steigt linear an, danach Cosinus bis 0
+  # --- gefundene Parameter (Studie 2026-11-19, gerundet um die besten Trials)
+  learning_rate: 1.2e-4               # AdamW, Decoder
+  encoder_lr_factor: 0.3              # Encoder-Lernrate = learning_rate x Faktor
+  weight_decay: 5.0e-5
+  bce_weight: 0.75                    # Loss = bce_weight x BCE + (1 - bce_weight) x Dice
+  pore_share: 0.55                    # Anteil Patches auf einer Pore (Rest zufällig)
+  pore_object_share: 0.6              # davon: jede Pore gleich oft (kleine Poren zählen mehr) statt nach Fläche
+  augment_strength: 0.5               # globaler Faktor der Augmentierung (siehe augment:)
+  image_weighting: area               # Bildauswahl: area (nach Fläche) | sqrt_area | equal
+
+data:
+  train:
+    images: C:/Arbeitsbereich_Till/Verifizierungs_daten/UNet_Training/train/images
+    masks: C:/Arbeitsbereich_Till/Verifizierungs_daten/UNet_Training/train/masks   # gleiche relative Pfade und Namen, Weiß = Pore
+  test:
+    images: C:/Arbeitsbereich_Till/Verifizierungs_daten/UNet_Training/test/images   # Unterordner (eigen/, extern/) = eigene Auswertungsgruppen
+    masks: C:/Arbeitsbereich_Till/Verifizierungs_daten/UNet_Training/test/masks
+  mask_threshold: 127                 # Grauwert der Maske darüber = Pore (0-255)
+  cache: ../cache                     # Bilder-Cache; darf gelöscht werden
+
+split:                                # wie in der Studie: gleiche Daten -> gleiche val-Bilder
+  val_share: 0.2
+  group_rules:                        # Regex auf den Dateinamen: Ausschnitte einer Aufnahme bleiben zusammen
+    - "^(.+)_y\\d{6}_x\\d{6}$"
+  seed: 0                             # auch Startwert des Trainings
+  stop_on_leak: true                  # Aufnahme oder gleiches Bild in train UND test -> Abbruch; false = nur Warnung
+
+hardware:
+  device: auto                        # auto | cuda | cpu   (ohne GPU nur Warnung, CPU ist sehr langsam)
+  batch_size: auto                    # auto = größte aus batch_candidates, die passt | feste Zahl
+  batch_candidates: [16, 8, 4]
+  memory_reserve: 0.15                # so viel GPU-Speicher bleibt bei auto frei
+  num_workers: auto                   # Prozesse, die Patches erzeugen; auto = Kerne - 1, höchstens 6
+  prevent_sleep: true                 # Windows während des Laufs nicht schlafen lassen
+
+model:                                # fest – passt zur Pipeline von Pore_Detection
+  encoder: resnet50
+  pretrained: micronet                # micronet (NASA, Schliffbilder; nur resnet50) | imagenet
+  patch_px: 512
+  overlap_px: 64
+
+objective:                            # Zielmaß auf val (wählt Epoche und Schwelle, KEIN Loss)
+  phantom_lambdas: [0.005]            # Ziel = 0.5 Pixel-F1 + 0.5 Objekt-F1 - 0.005 x Phantome/Mpx (genau ein Wert)
+  aggregate: mean                     # mean | p10 (10-%-Quantil der Bilder: schlechte Bilder zählen)
+  thresholds: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]   # Studie: 0.3 bis 0.7; die beste lag oft am Rand
+  final_thresholds: {start: 0.05, stop: 0.95, step: 0.025}   # feine Suche für das finale Modell
+
+evaluation:                           # wie Pore_Detection dataset_eval/metrics.py
+  match_iou: 0.5                      # GT-Pore und erkannte Pore sind dieselbe ab dieser IoU
+  small_match_iou: 0.3                # zusätzlicher, lockerer Recall (kleine Poren)
+  rim_px: 2                           # Fehler bis zu diesem Abstand vom GT-Rand = "Porenrand"
+  connectivity: 8
+  size_classes_px: [0, 5, 10, 20, 50, 100]   # untere Klassengrenzen des Äquivalentdurchmessers
+  bootstrap: 1000                     # Wiederholungen für die 95-%-Konfidenzintervalle
+  worst_images: 5                     # Overlays: so viele schlechteste Bilder (Poren / negativ)
+  overlay_max_px: 2000
+  reference_model: ../label_tool/model   # altes Modell zum Vergleich; null = keins
+
+augment:                              # aus augment_tool/augment_config.yaml übernehmen, wenn eingestellt
+  strength: 1.0                       # wird durch training.augment_strength ersetzt
+  flip_rotate:
+    enabled: true
+  scale:
+    enabled: false
+    probability: 0.3
+    range: [0.95, 1.05]
+  hue:
+    enabled: true
+    probability: 0.5
+    range: [-0.03, 0.03]
+  saturation:
+    enabled: true
+    probability: 0.5
+    range: [0.8, 1.2]
+  tint:
+    enabled: true
+    probability: 0.3
+    colors:
+      - [255, 230, 160]
+      - [240, 225, 200]
+    range: [0.0, 0.3]
+  grayscale:
+    enabled: false
+    probability: 0.1
+  brightness:
+    enabled: true
+    probability: 0.5
+    range: [0.8, 1.2]
+  contrast:
+    enabled: true
+    probability: 0.5
+    range: [0.8, 1.2]
+  gamma:
+    enabled: true
+    probability: 0.5
+    range: [0.7, 1.5]
+  gradient:
+    enabled: true
+    probability: 0.5
+    range: [0.0, 0.3]
+  vignette:
+    enabled: true
+    probability: 0.3
+    range: [0.0, 0.3]
+  blur:
+    enabled: true
+    probability: 0.5
+    range: [0.0, 1.0]
+  noise:
+    enabled: true
+    probability: 0.5
+    range: [0.0, 0.02]
+  jpeg:
+    enabled: false
+    probability: 0.3
+    range: [60, 95]

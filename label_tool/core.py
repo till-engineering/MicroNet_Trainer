@@ -302,22 +302,35 @@ def exists(settings: dict, source: Path, window: Window) -> bool:
     return (settings["paths"]["output"] / "masks" / f"{label_name(source, window)}.png").is_file()
 
 
+def load_mask(settings: dict, source: Path, window: Window) -> np.ndarray | None:
+    """Schon gespeicherte Maske dieses Fensters (H, W) uint8 0 / 1; None = nicht gespeichert / andere Größe."""
+    if not exists(settings, source, window):
+        return None
+    mask = imageio.read_mask(settings["paths"]["output"] / "masks" / f"{label_name(source, window)}.png")
+    return mask.astype(np.uint8) if mask.shape == (window.height, window.width) else None
+
+
 def save(settings: dict, source: Path, window: Window, crop: np.ndarray, mask: np.ndarray,
          initial: np.ndarray, threshold: float, model_name: str) -> str:
-    """Ausschnitt (Original-Bittiefe) + Maske (Weiß = Pore) als PNG, Zeile in labels.csv."""
+    """Ausschnitt (Original-Bittiefe) + Maske (Weiß = Pore) als PNG, Zeile in labels.csv.
+    initial = Vorschlag des Modells (für edited_px)."""
     out = settings["paths"]["output"]
     name = label_name(source, window)
     write_png(out / "images" / f"{name}.png", crop)
     write_png(out / "masks" / f"{name}.png", (mask > 0).astype(np.uint8) * 255)
+    log = read_log(settings)
+    kind = window.kind
+    if kind == "gelabelt":              # noch einmal bearbeitet: ursprüngliche Art behalten
+        kind = next((r["kind"] for r in log if r["file"] == f"{name}.png"), kind)
     pores = cv2.connectedComponents((mask > 0).astype(np.uint8), connectivity=8)[0] - 1
     row = {
         "file": f"{name}.png", "source": source.name, "y": window.y, "x": window.x,
         "height": window.height, "width": window.width, "pores": pores,
         "pore_px": int(np.count_nonzero(mask)), "negative": "ja" if pores == 0 else "nein",
-        "edited_px": int(np.count_nonzero((mask > 0) != (initial > 0))), "kind": window.kind,
+        "edited_px": int(np.count_nonzero((mask > 0) != (initial > 0))), "kind": kind,
         "threshold": round(threshold, 3), "model": model_name, "saved": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
     }
-    rows = [r for r in read_log(settings) if r["file"] != row["file"]] + [row]
+    rows = [r for r in log if r["file"] != row["file"]] + [row]
     tmp = out / "labels.csv.tmp"
     with open(tmp, "w", encoding="utf-8-sig", newline="") as file:    # utf-8-sig + ; : Excel liest es direkt
         writer = csv.DictWriter(file, CSV_FIELDS, delimiter=";")

@@ -52,6 +52,10 @@ class Run:
     test: list = field(default_factory=list)
     gpu: object = None
     status: str = ""
+    epochs_total: int = 0           # langes Training: geplante Epochen (0 = Balken nach Zeit, Studie)
+    epochs_before: int = 0          # Epochen der schon abgeschlossenen Durchläufe
+    epoch: int = 0                  # fertige Epochen des aktuellen Durchlaufs
+    epoch_s: float = 0.0            # gemessene Sekunden je Epoche (nur für die Restzeit)
 
     @property
     def cuda(self) -> bool:
@@ -66,7 +70,10 @@ class Run:
         return self.batch_size * 2 if self.cuda else 4
 
     def tick(self, force: bool = False) -> None:
-        self.console.overall(self.clock.used(), self.status, force)
+        if self.epochs_total:
+            self.console.epochs(self.epochs_before + self.epoch, self.epochs_total, self.epoch_s, self.status, force)
+        else:
+            self.console.overall(self.clock.used(), self.status, force)
 
 
 # ---------------------------------------------------------------- Bausteine
@@ -129,12 +136,13 @@ def _save_atomic(obj, path: Path) -> None:
 # ---------------------------------------------------------------- ein Trial
 
 def train_trial(run: Run, params: dict, folder: Path, max_epochs: int, seed: int, deadline: float,
-                report_fn=None, label: str = "Trial") -> dict:
+                report_fn=None, label: str = "Trial", on_best=None) -> dict:
     """Trainiert bis max_epochs / Early Stopping / Pruning / deadline. Setzt aus folder/checkpoint.pt fort.
 
     Rückgabe: status (complete | early_stop | pruned | time), epochs, minutes, best {tag: {...}}, history.
     best[tag] enthält score, threshold, epoch, pixel_f1, object_f1, phantoms_per_mpx; die Gewichte liegen in
-    folder/best_<tag>.pt.
+    folder/best_<tag>.pt. on_best(info, Gewichtsdatei): nach jedem neuen Bestwert des ersten lambda.
+    early_stopping 0 = aus.
     """
     s, t = run.settings, run.settings["training"]
     steps = int(t["steps_per_epoch"])
@@ -180,6 +188,7 @@ def train_trial(run: Run, params: dict, folder: Path, max_epochs: int, seed: int
             if time.time() > deadline:
                 status = "time"
                 break
+            run.epoch = epoch - 1
             model.train()
             losses_, pore, utils = [], [], []
             wait, bad = 0.0, 0
@@ -243,7 +252,7 @@ def train_trial(run: Run, params: dict, folder: Path, max_epochs: int, seed: int
                         state["best"][tag] = {**value, "epoch": epoch}
                         improved |= tag == main
                 state["since_best"] = 0 if improved else state["since_best"] + int(t["val_every"])
-            state["epoch"] = epoch
+            state["epoch"] = run.epoch = epoch
             state["seconds"] = time.time() - started
             row["minutes"] = state["seconds"] / 60
             state["history"].append(row)
@@ -258,10 +267,12 @@ def train_trial(run: Run, params: dict, folder: Path, max_epochs: int, seed: int
                 _save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                               "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(), "state": state},
                              checkpoint)
+                if improved and on_best:
+                    on_best(state["best"][main], folder / f"best_{main}.pt")
                 if report_fn and report_fn(epoch, row[f"score_{main}"]):
                     status = "pruned"
                     break
-            if state["since_best"] >= int(t["early_stopping"]):
+            if int(t["early_stopping"]) and state["since_best"] >= int(t["early_stopping"]):
                 status = "early_stop"
                 break
             if status == "time":

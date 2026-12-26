@@ -350,26 +350,32 @@ def choose_winners(run, study, state: State) -> dict:
 
 # ---------------------------------------------------------------- Export + Evaluation
 
+def export_final(run, destination: Path, weights: Path, lam: float, number: int, params: dict, source: str,
+                 extra: dict) -> tuple[Path, dict]:
+    """Beste Schwelle auf val mit dem feinen Raster suchen, dann Modellordner schreiben: (Ordner, val-Werte)."""
+    fine = run.settings["objective"]["final_thresholds"]
+    thresholds = np.round(np.arange(fine["start"], fine["stop"] + 1e-9, fine["step"]), 4)
+    model = compat.build(run.recipe).to(run.device)
+    model.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
+    rows = engine.validate(run, model, run.val, thresholds, "Schwelle")
+    best = engine.scores(rows, [lam], run.settings["objective"]["aggregate"])[lam]
+    del model
+    if run.cuda:
+        torch.cuda.empty_cache()
+    meta = {**_meta(lam, number, best, params, source), **extra}
+    return export_model(run, destination, weights, best["threshold"], meta), best
+
+
 def run_export(run, study, state: State) -> list[tuple[str, Path]]:
     winners = choose_winners(run, study, state)
     if not winners:
         raise SystemExit("kein Trial mit Gewichten – nichts zu exportieren (Fehler in log.txt?)")
-    fine = run.settings["objective"]["final_thresholds"]
-    thresholds = np.round(np.arange(fine["start"], fine["stop"] + 1e-9, fine["step"]), 4)
     finals = []
     for tag, w in winners.items():
         run.status = f"Export · {tag}"
-        model = compat.build(run.recipe).to(run.device)
-        model.load_state_dict(torch.load(w["weights"], map_location="cpu", weights_only=True))
-        rows = engine.validate(run, model, run.val, thresholds, f"Schwelle {tag}")
-        best = engine.scores(rows, [w["lambda"]], run.settings["objective"]["aggregate"])[w["lambda"]]
-        del model
-        if run.cuda:
-            torch.cuda.empty_cache()
-        meta = _meta(w["lambda"], w["trial"], best, w["params"], w["source"])
-        meta["confirm_mean_score"] = round(w["mean_score"], 4)
-        meta["confirm_runs"] = w["runs"]
-        folder = export_model(run, run.folder / "final" / tag, w["weights"], best["threshold"], meta)
+        folder, best = export_final(run, run.folder / "final" / tag, w["weights"], w["lambda"], w["trial"], w["params"],
+                                    w["source"], {"confirm_mean_score": round(w["mean_score"], 4),
+                                                  "confirm_runs": w["runs"]})
         finals.append((f"neu {tag}", folder))
         run.console.log(f"finales Modell λ={w['lambda']:g}: Trial {w['trial']} ({w['source']}), Schwelle "
                         f"{best['threshold']:.3f}, val Ziel {best['score']:.4f} -> {folder}")

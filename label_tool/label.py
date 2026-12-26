@@ -11,7 +11,8 @@ Stelle im Fenster) plus einige Fenster ohne erkannte Pore -> Maske korrigieren -
     output/masks/<gleicher Name>.png                  Weiß = Pore, Schwarz = keine Pore
     output/labels.csv                                 Quelle, Position, Porenanzahl, negativ, Korrekturen …
 
-Gespeicherte Fenster werden beim nächsten Öffnen nicht mehr vorgeschlagen.
+Gespeicherte Fenster werden beim nächsten Öffnen nicht mehr vorgeschlagen, stehen aber mit ✓ am Ende der Liste:
+Anklicken lädt die gespeicherte Maske zum Weiterbearbeiten. Alle Tasten: F1 im Tool.
 """
 
 import argparse

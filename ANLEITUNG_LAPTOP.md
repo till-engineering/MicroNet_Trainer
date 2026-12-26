@@ -1,5 +1,9 @@
 # Anleitung für den Laptop: vom Labeln bis zum Training
 
+> **Langes Training mit den gefundenen Parametern:** Schritt 4 bis 6 gelten für die Parametersuche. Für das eigentliche
+> Modell stattdessen `configs\train.yaml` prüfen, dann `.venv\Scripts\python train.py --smoke` und
+> `.venv\Scripts\python train.py`. Das fertige Modell liegt in `runs\train_…\final\model\`.
+
 Reihenfolge: **0 Einrichten → 1 Labeln → 2 Sortieren → 3 Augmentierung einstellen → 4 Config → 5 Testlauf → 6 Training → 7 Ergebnis prüfen**
 
 Zeitbedarf grob: Einrichten 30 min · Labeln 4–6 h (verteilbar) · Sortieren 30 min · Augmentierung 30–60 min ·

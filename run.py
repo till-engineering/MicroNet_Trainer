@@ -9,6 +9,7 @@
 
 Ablauf: Hardware -> Daten prüfen + Cache -> Split -> Batch-Größe -> Zeitschätzung -> Studie (Optuna) ->
 Bestätigung der Besten -> finale Modelle (je lambda) -> Evaluation auf test (mit Referenzmodell).
+Das lange Training mit festen Parametern startet train.py (configs/train.yaml).
 Strg+C bricht sauber ab; derselbe Befehl setzt fort. Ergebnisse: runs/<name>/ (siehe PLAN.md).
 """
 
@@ -36,7 +37,7 @@ def choose_folder(settings: dict, args) -> Path:
         runs = [p for p in root.iterdir() if (p / "state.yaml").is_file() and not p.name.startswith("smoke_")]
         for folder in sorted(runs, key=lambda p: (p / "state.yaml").stat().st_mtime, reverse=True):
             state = yaml.safe_load((folder / "state.yaml").read_text(encoding="utf-8")) or {}
-            if state.get("phase") != "done":
+            if state.get("phase") != "done" and state.get("kind") != "train":     # train.py: eigene Läufe
                 return folder
     return root / f"{datetime.now():%Y-%m-%d_%H%M}"
 
@@ -65,6 +66,57 @@ def prepare_data(settings: dict, console, folder: Path):
     for warning in data.check(train, test):
         console.log(f"WARNUNG: {warning}")
     return train, test
+
+
+def build_run(settings: dict, folder: Path, console, state, clock, awake: bool):
+    """Gemeinsame Vorbereitung von run.py und train.py: Daten, Split, Batch-Größe, Hardware, Beispiel-Patches."""
+    from micronet_trainer import data, engine, hardware, report
+    device = hardware.resolve_device(settings["hardware"]["device"])
+    workers = hardware.auto_workers(settings["hardware"]["num_workers"])
+    train_all, test = prepare_data(settings, console, folder)
+    leaks = data.leaks(train_all, test) if settings["split"].get("stop_on_leak") else []
+    if leaks:
+        message = ("Abbruch wegen Leck zwischen train und test (die Testwerte wären zu gut). Bilder umsortieren oder "
+                   "split.stop_on_leak: false setzen, dann denselben Befehl noch einmal starten.")
+        console.log(message)
+        raise SystemExit(message)
+    if settings["smoke"]:
+        train_all = data.subset(train_all, settings["smoke"]["train_images"], 0)
+        test = data.subset(test, settings["smoke"]["test_images"], 0)
+        console.log(f"Testlauf: {len(train_all)} Trainings-, {len(test)} Testbilder")
+    split_path = folder / "split.yaml"
+    if split_path.is_file():
+        train, val = data.load_split(split_path, train_all)
+    else:
+        train, val = data.split(train_all, float(settings["split"]["val_share"]), int(settings["split"]["seed"]))
+        data.save_split(split_path, train, val, test)
+    if not val or not any(not r.negative for r in val):
+        raise SystemExit("val enthält keine Bilder mit Poren – zu wenige Gruppen? (split.group_rules)")
+    if not any(r.negative for r in val):
+        console.log("WARNUNG: val enthält keine Negativbilder – Phantome werden nicht gemessen")
+    console.log(f"Split: {len(train)} train, {len(val)} val ({data.kinds(val)}), {len(test)} test")
+
+    recipe = engine.make_recipe(settings)
+    if not state.get("batch_size"):
+        console.log("teste die Batch-Größe …")
+        state["batch_size"] = engine.find_batch_size(settings, recipe, device)
+        state.save()
+    info = hardware.collect(device, settings["output"], workers, state["batch_size"])
+    hardware.save(info, folder / "hardware.yaml")
+    console.log(hardware.describe(info) + f"\nStandby-Sperre: {'an' if awake else 'aus'}")
+    if device == "cpu":
+        console.log("WARNUNG: keine CUDA-GPU gefunden – das Training läuft auf der CPU und ist sehr langsam")
+    if info["disk_free_gb"] < 10:
+        console.log(f"WARNUNG: nur {info['disk_free_gb']} GB frei im Ausgabeordner (~2-3 GB je Lauf nötig)")
+
+    run = engine.Run(settings, folder, console, clock, device, int(state["batch_size"]), workers, recipe,
+                     train, val, test, hardware.GpuMonitor(device))
+    if not (folder / "augment_examples.png").is_file():
+        stream = data.PatchStream(train, settings["training"], settings["augment"], recipe,
+                                  settings["model"]["patch_px"], [0])
+        report.augment_examples(folder / "augment_examples.png", stream)
+        console.log("Beispiel-Patches (wie das Training sie sieht): augment_examples.png")
+    return run
 
 
 def evaluate_only(settings: dict, model_dir: Path) -> int:
@@ -110,10 +162,16 @@ def main() -> int:
         sys.exit(f"Fehler in {args.config}: {error}")
     if args.evaluate:
         return evaluate_only(settings, args.evaluate)
+    if "study" not in settings:
+        sys.exit(f"{args.config} ist keine Studien-Config – für das lange Training: python train.py")
     if args.smoke:
         config.apply_smoke(settings)
 
     folder = choose_folder(settings, args)
+    if (folder / "state.yaml").is_file():
+        saved = yaml.safe_load((folder / "state.yaml").read_text(encoding="utf-8")) or {}
+        if saved.get("kind") == "train":
+            sys.exit(f"{folder} ist ein langes Training – fortsetzen mit: python train.py --name {folder.name}")
     folder.mkdir(parents=True, exist_ok=True)
     resumed_config = folder / "config_used.yaml"
     if resumed_config.is_file() and not args.smoke:
@@ -122,7 +180,7 @@ def main() -> int:
         resumed_config.write_text(yaml.safe_dump(json.loads(json.dumps(settings, default=str)), sort_keys=False,
                                                  allow_unicode=True), encoding="utf-8")
 
-    from micronet_trainer import data, engine, hardware, progress, report, study
+    from micronet_trainer import engine, hardware, progress, study
 
     console = progress.Console(folder / "log.txt")
     state = study.State(folder / "state.yaml")
@@ -143,45 +201,7 @@ def main() -> int:
     with hardware.prevent_sleep(settings["hardware"]["prevent_sleep"]) as awake:
         console.open_bars(plan["total"])
         try:
-            device = hardware.resolve_device(settings["hardware"]["device"])
-            workers = hardware.auto_workers(settings["hardware"]["num_workers"])
-            train_all, test = prepare_data(settings, console, folder)
-            if settings["smoke"]:
-                train_all = data.subset(train_all, settings["smoke"]["train_images"], 0)
-                test = data.subset(test, settings["smoke"]["test_images"], 0)
-                console.log(f"Testlauf: {len(train_all)} Trainings-, {len(test)} Testbilder")
-            split_path = folder / "split.yaml"
-            if split_path.is_file():
-                train, val = data.load_split(split_path, train_all)
-            else:
-                train, val = data.split(train_all, float(settings["split"]["val_share"]), int(settings["split"]["seed"]))
-                data.save_split(split_path, train, val, test)
-            if not val or not any(not r.negative for r in val):
-                raise SystemExit("val enthält keine Bilder mit Poren – zu wenige Gruppen? (split.group_rules)")
-            if not any(r.negative for r in val):
-                console.log("WARNUNG: val enthält keine Negativbilder – Phantome werden nicht gemessen")
-            console.log(f"Split: {len(train)} train, {len(val)} val ({data.kinds(val)}), {len(test)} test")
-
-            recipe = engine.make_recipe(settings)
-            if not state.get("batch_size"):
-                console.log("teste die Batch-Größe …")
-                state["batch_size"] = engine.find_batch_size(settings, recipe, device)
-                state.save()
-            info = hardware.collect(device, settings["output"], workers, state["batch_size"])
-            hardware.save(info, folder / "hardware.yaml")
-            console.log(hardware.describe(info) + f"\nStandby-Sperre: {'an' if awake else 'aus'}")
-            if device == "cpu":
-                console.log("WARNUNG: keine CUDA-GPU gefunden – das Training läuft auf der CPU und ist sehr langsam")
-            if info["disk_free_gb"] < 10:
-                console.log(f"WARNUNG: nur {info['disk_free_gb']} GB frei im Ausgabeordner (~2-3 GB je Lauf nötig)")
-
-            run = engine.Run(settings, folder, console, clock, device, int(state["batch_size"]), workers, recipe,
-                             train, val, test, hardware.GpuMonitor(device))
-            if not (folder / "augment_examples.png").is_file():
-                stream = data.PatchStream(train, settings["training"], settings["augment"], recipe,
-                                          settings["model"]["patch_px"], [0])
-                report.augment_examples(folder / "augment_examples.png", stream)
-                console.log("Beispiel-Patches (wie das Training sie sieht): augment_examples.png")
+            run = build_run(settings, folder, console, state, clock, awake)
             if not state.get("estimate"):
                 run.status = "Zeitmessung"
                 estimate = engine.estimate(run)

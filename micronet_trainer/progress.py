@@ -44,6 +44,15 @@ class Console:
         self.total.n = min(int(used_s), self.budget_s)
         self.total.set_postfix_str(f"{hm(used_s)} / {hm(self.budget_s)}  {text}", refresh=True)
 
+    def epochs(self, done: int, total: int, epoch_s: float, text: str, force: bool = False) -> None:
+        """Gesamt-Balken nach Epochen (langes Training); open_bars vorher mit der Epochenzahl aufrufen."""
+        if self.total is None or (not force and time.time() - self._last < 1.0):
+            return
+        self._last = time.time()
+        self.total.n = min(done, total)
+        rest = f"  noch ~{hm((total - done) * epoch_s)}" if epoch_s and done < total else ""
+        self.total.set_postfix_str(f"Epoche {done}/{total}{rest}  {text}", refresh=True)
+
     def trial_start(self, desc: str, total: int) -> None:
         if self.trial is not None:
             self.trial.reset(total=max(1, total))
