@@ -1,0 +1,30 @@
+# Vergleich aller Modelle in evaluate_models/ auf den Testbildern:   python evaluate.py
+#
+# Relative Pfade gelten ab dem Ordner dieser Datei. Alle Schlüssel werden gebraucht.
+
+models: ../evaluate_models            # je Modell ein Unterordner mit weights.pt + model.yaml (+ split.yaml)
+output: ../evaluations                # jeder Aufruf schreibt einen neuen Ordner <Datum>_<Uhrzeit>
+
+data:                                 # alle Bilder zusammen, Unterordner spielen keine Rolle
+  images: C:/Arbeitsbereich_Till/Verifizierungs_daten/UNet_Training/test/images
+  masks: C:/Arbeitsbereich_Till/Verifizierungs_daten/UNet_Training/test/masks    # gleiche Pfade und Namen, Weiß = Pore
+  mask_threshold: 127                 # Grauwert der Maske darüber = Pore (0-255)
+  cache: ../cache                     # derselbe Bilder-Cache wie im Training
+  group_rules:                        # wie in train.yaml: Ausschnitte einer Aufnahme gehören zusammen
+    - "^(.+)_y\\d{6}_x\\d{6}$"
+
+device: auto                          # auto | cuda | cpu
+
+# Score = 0.5 x Pixel-F1 + 0.5 x Objekt-F1 - phantom_lambda x Phantome/Mpx
+#   Pixel-F1, Objekt-F1: Mittel über die Bilder mit Poren;  Phantome: Bilder ohne Poren
+score:
+  match_iou: 0.3                      # Pore gefunden ab dieser IoU (verzeiht etwa 1 px Randfehler bei kleinen Poren)
+  min_diameter_px: 5                  # kleinere Poren zählen bei Objekt-F1 und Phantomen nicht
+  phantom_lambda: 0.005               # Abzug je Phantom-Pore und Megapixel
+  bootstrap: 2000                     # Wiederholungen für "ist der Abstand größer als der Zufall?"
+
+# Auswertungen wie in Pore_Detection (dataset_eval/final_eval.py), mit allen Poren
+match_iou: 0.5                        # 0.5 bis 1
+size_classes_px: [0, 5, 10, 20, 50, 100]   # untere Klassengrenzen des Äquivalentdurchmessers, letzte Klasse offen
+
+worst_images: 10                      # so viele Bilder je Modell in worst_images/ und in worst_phantoms/

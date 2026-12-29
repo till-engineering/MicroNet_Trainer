@@ -45,6 +45,18 @@ gefundenen Parameter.
 
 Ein beliebiges Modell auswerten: `.venv\Scripts\python run.py --evaluate runs/<name>/best_so_far/lambda0.005`
 
+## Modelle vergleichen
+
+Wertet alle abgelegten Modelle auf denselben Testbildern aus (wie `final_eval.py` in Pore_Detection) und erstellt eine
+Rangliste mit globalem Score.
+
+1. Je Modell einen Ordner in `evaluate_models/` ablegen: `weights.pt`, `model.yaml` und möglichst `split.yaml`
+   (Kopie von `runs/<name>/final/model/`). Der Ordnername ist der Name des Modells.
+2. Pfade unter `data:` in `configs/evaluate.yaml` prüfen.
+3. `.venv\Scripts\python evaluate.py`
+4. Ergebnisse in `evaluations/<Datum>_<Uhrzeit>/`: zuerst `ranking.xlsx` und `overview.png` ansehen, dann
+   `worst_images/` (falsche Pixel rot) und `worst_phantoms/` (nur Phantom-Poren rot).
+
 ## Werkzeuge
 
 - **Label-Tool** `python label_tool/label.py`: Vorschläge des alten Modells auf großen Aufnahmen korrigieren,

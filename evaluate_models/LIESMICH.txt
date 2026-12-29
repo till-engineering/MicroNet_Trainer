@@ -1,0 +1,17 @@
+Hier die Modelle ablegen, die verglichen werden sollen: je Modell ein eigener Ordner.
+
+    evaluate_models/
+      langes_training/      <- Ordnername = Name des Modells in allen Tabellen und Bildern
+        weights.pt          (nötig)
+        model.yaml          (nötig, enthält auch die Schwelle)
+        split.yaml          (empfohlen: damit wird geprüft, ob Testbilder im Training waren)
+      studie_trial4/
+        ...
+
+Die Dateien kommen aus dem Laufordner: runs/<Lauf>/final/model/ (train.py) oder
+runs/<Lauf>/final/lambda0.005/ (run.py). Den Ordner kopieren und umbenennen.
+
+Das alte Referenzmodell (label_tool/model) läuft nur mit, wenn es auch hier liegt.
+
+Starten:   .venv\Scripts\python evaluate.py
+Settings:  configs/evaluate.yaml

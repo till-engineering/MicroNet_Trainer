@@ -33,3 +33,8 @@ augment_tool/output/
 .vscode/
 .idea/
 Thumbs.db
+
+# Modellvergleich (evaluate.py): Modelle und Ergebnisse
+evaluate_models/*
+!evaluate_models/LIESMICH.txt
+evaluations/
